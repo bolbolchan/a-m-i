@@ -45,6 +45,7 @@ export enum ExecutionState {
   ACT_START = 'act.start',
   ACT_OK = 'act.ok',
   ACT_FAIL = 'act.fail',
+  ACT_FORM_FIELD_NEEDED = 'act.form_field_needed',
 }
 
 export interface EventData {

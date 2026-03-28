@@ -26,6 +26,7 @@ import {
 import { routeVoiceCommand } from '@src/services/voice/voiceCommandRouter';
 import { SpeechCaptureService, convertBlobToDataUrl } from '@src/services/voice/speechCapture';
 import { TextToSpeechService } from '@src/services/voice/textToSpeech';
+import { DialogueOrchestrator, DialogueState } from '@src/services/voice/dialogueOrchestrator';
 import './SidePanel.css';
 
 // Declare chrome API types
@@ -53,6 +54,8 @@ const SidePanel = () => {
   const [voiceInputState, setVoiceInputState] = useState<VoiceInputState>('idle');
   const [isReplaying, setIsReplaying] = useState(false);
   const [replayEnabled, setReplayEnabled] = useState(false);
+  const [dialogueEnabled, setDialogueEnabled] = useState(false);
+  const [dialogueState, setDialogueState] = useState<DialogueState>(DialogueState.IDLE);
   const sessionIdRef = useRef<string | null>(null);
   const isReplayingRef = useRef<boolean>(false);
   const portRef = useRef<chrome.runtime.Port | null>(null);
@@ -68,6 +71,8 @@ const SidePanel = () => {
   const hasSpokenExecutionStartRef = useRef(false);
   const hasSpokenFinalizingRef = useRef(false);
   const lastProgressAnnouncementRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  const dialogueOrchestratorRef = useRef<DialogueOrchestrator | null>(null);
+  const dialogueEnabledRef = useRef(false);
 
   // Check for dark mode preference
   useEffect(() => {
@@ -101,6 +106,8 @@ const SidePanel = () => {
     try {
       const settings = await generalSettingsStore.getSettings();
       setReplayEnabled(settings.replayHistoricalTasks);
+      setDialogueEnabled(settings.enableDialogueMode);
+      dialogueEnabledRef.current = settings.enableDialogueMode;
       textToSpeechRef.current.configure({
         useElevenLabs: settings.useElevenLabs,
         elevenLabsVoiceId: settings.elevenLabsVoiceId,
@@ -215,6 +222,32 @@ const SidePanel = () => {
       let skip = true;
       let displayProgress = false;
 
+      // Forward events to dialogue orchestrator if active
+      const orchestrator = dialogueOrchestratorRef.current;
+      const isDialogueActive =
+        orchestrator && dialogueEnabledRef.current && orchestrator.getState() !== DialogueState.IDLE;
+
+      if (isDialogueActive) {
+        orchestrator.handleAgentEvent({
+          state: state as string,
+          details: content || '',
+          actor: actor as string,
+          step: data?.step ?? 0,
+          taskId: data?.taskId,
+        });
+
+        // Handle task lifecycle events in dialogue mode
+        if (state === ExecutionState.TASK_START) {
+          orchestrator.handleTaskStarted();
+        } else if (state === ExecutionState.TASK_OK) {
+          orchestrator.handleTaskCompleted(content);
+        } else if (state === ExecutionState.TASK_FAIL) {
+          orchestrator.handleTaskFailed(content);
+        } else if (state === ExecutionState.TASK_CANCEL) {
+          orchestrator.handleTaskCancelled();
+        }
+      }
+
       switch (actor) {
         case Actors.SYSTEM:
           switch (state) {
@@ -231,9 +264,11 @@ const SidePanel = () => {
               setInputEnabled(true);
               setShowStopButton(false);
               setIsReplaying(false);
-              speakSystemMessage(buildCompletedMessage(), true);
-              speakSystemMessage(buildSummaryMessage(currentTaskTextRef.current, content));
-              speakSystemMessage(buildNextActionMessage(content));
+              if (!isDialogueActive) {
+                speakSystemMessage(buildCompletedMessage(), true);
+                speakSystemMessage(buildSummaryMessage(currentTaskTextRef.current, content));
+                speakSystemMessage(buildNextActionMessage(content));
+              }
               break;
             case ExecutionState.TASK_FAIL:
               setIsFollowUpMode(true);
@@ -266,7 +301,7 @@ const SidePanel = () => {
           switch (state) {
             case ExecutionState.STEP_START:
               displayProgress = true;
-              if (!hasSpokenPlanningRef.current) {
+              if (!hasSpokenPlanningRef.current && !isDialogueActive) {
                 hasSpokenPlanningRef.current = true;
                 speakSystemMessage(buildPlanningMessage());
               }
@@ -288,7 +323,7 @@ const SidePanel = () => {
           switch (state) {
             case ExecutionState.STEP_START:
               displayProgress = true;
-              if (!hasSpokenExecutionStartRef.current) {
+              if (!hasSpokenExecutionStartRef.current && !isDialogueActive) {
                 hasSpokenExecutionStartRef.current = true;
                 speakSystemMessage(buildExecutionStartedMessage());
               }
@@ -306,7 +341,9 @@ const SidePanel = () => {
             case ExecutionState.ACT_START:
               if (content !== 'cache_content') {
                 skip = false;
-                speakProgressAnnouncement(content);
+                if (!isDialogueActive) {
+                  speakProgressAnnouncement(content);
+                }
               }
               break;
             case ExecutionState.ACT_OK:
@@ -325,7 +362,7 @@ const SidePanel = () => {
           switch (state) {
             case ExecutionState.STEP_START:
               displayProgress = true;
-              if (!hasSpokenFinalizingRef.current) {
+              if (!hasSpokenFinalizingRef.current && !isDialogueActive) {
                 hasSpokenFinalizingRef.current = true;
                 speakSystemMessage(buildFinalizingMessage());
               }
@@ -402,9 +439,35 @@ const SidePanel = () => {
           setInputEnabled(true);
           setShowStopButton(false);
         } else if (message && message.type === 'speech_to_text_result') {
-          handleSpeechResultRef.current?.(message.text || '');
+          if (
+            dialogueOrchestratorRef.current &&
+            dialogueEnabledRef.current &&
+            dialogueOrchestratorRef.current.getState() !== DialogueState.IDLE
+          ) {
+            dialogueOrchestratorRef.current.handleSttResult(message.text || '');
+          } else {
+            handleSpeechResultRef.current?.(message.text || '');
+          }
         } else if (message && message.type === 'speech_to_text_error') {
-          handleSpeechErrorRef.current?.(message.error || t('chat_stt_recognitionFailed'));
+          if (
+            dialogueOrchestratorRef.current &&
+            dialogueEnabledRef.current &&
+            dialogueOrchestratorRef.current.getState() !== DialogueState.IDLE
+          ) {
+            dialogueOrchestratorRef.current.handleSttError(message.error || '');
+          } else {
+            handleSpeechErrorRef.current?.(message.error || t('chat_stt_recognitionFailed'));
+          }
+        } else if (message && message.type === 'dialogue_chat_result') {
+          dialogueOrchestratorRef.current?.handleDialogueChatResult(message);
+        } else if (message && message.type === 'dialogue_chat_error') {
+          dialogueOrchestratorRef.current?.handleDialogueChatError();
+        } else if (message && message.type === 'dialogue_narrate_result') {
+          dialogueOrchestratorRef.current?.handleDialogueNarrateResult(message.narration || '');
+        } else if (message && message.type === 'dialogue_narrate_error') {
+          dialogueOrchestratorRef.current?.handleDialogueNarrateError();
+        } else if (message && message.type === 'dialogue_form_field_result') {
+          dialogueOrchestratorRef.current?.handleDialogueFormFieldResult(message);
         } else if (message && message.type === 'heartbeat_ack') {
           console.log('Heartbeat acknowledged');
         }
@@ -834,6 +897,86 @@ const SidePanel = () => {
   }, []);
 
   const handleMicClick = async () => {
+    // Dialogue mode: toggle orchestrator on/off
+    if (dialogueEnabledRef.current) {
+      if (!portRef.current) {
+        setupConnection();
+      }
+
+      const orchestrator = dialogueOrchestratorRef.current;
+      if (orchestrator && orchestrator.getState() !== DialogueState.IDLE) {
+        // Deactivate dialogue
+        orchestrator.deactivate();
+        setVoiceInputState('idle');
+        return;
+      }
+
+      // Activate dialogue - create orchestrator if needed
+      if (!orchestrator && portRef.current) {
+        dialogueOrchestratorRef.current = new DialogueOrchestrator({
+          port: portRef.current,
+          tts: textToSpeechRef.current,
+          onStateChange: (newState: DialogueState) => {
+            setDialogueState(newState);
+            // Map dialogue states to voice input states for the mic icon
+            if (newState === DialogueState.LISTENING) {
+              setVoiceInputState('listening');
+            } else if (newState === DialogueState.PROCESSING_STT || newState === DialogueState.DIALOGUE) {
+              setVoiceInputState('processing');
+            } else if (newState === DialogueState.IDLE) {
+              setVoiceInputState('idle');
+            }
+          },
+          onDialogueMessage: msg => {
+            appendMessage({
+              actor: msg.role === 'user' ? Actors.USER : Actors.SYSTEM,
+              content: msg.content,
+              timestamp: Date.now(),
+            });
+          },
+          onTaskReady: (refinedTask, userFormData) => {
+            // Build task with user form data if available
+            let taskText = refinedTask;
+            if (userFormData && Object.keys(userFormData).length > 0) {
+              taskText += `\n\n<user_form_data>${JSON.stringify(userFormData)}</user_form_data>`;
+            }
+            void handleSendMessage(taskText);
+          },
+          onInterrupt: () => {
+            portRef.current?.postMessage({ type: 'pause_task' });
+          },
+          onResume: () => {
+            portRef.current?.postMessage({ type: 'resume_task' });
+          },
+          silenceTimeoutMs: 5000,
+        });
+      }
+
+      if (dialogueOrchestratorRef.current) {
+        try {
+          await dialogueOrchestratorRef.current.activate();
+        } catch (error) {
+          console.error('[Dialogue] Activation failed:', error);
+          let errorMessage = t('chat_stt_microphone_accessFailed');
+          if (error instanceof DOMException) {
+            if (error.name === 'NotAllowedError') {
+              openMicrophonePermissionPage();
+              errorMessage += t('chat_stt_microphone_grantPermission');
+            } else if (error.name === 'NotFoundError') {
+              errorMessage += t('chat_stt_microphone_notFound');
+            } else {
+              errorMessage += error.message;
+            }
+          } else if (error instanceof Error) {
+            errorMessage += error.message;
+          }
+          handleVoiceRecognitionError(errorMessage);
+        }
+      }
+      return;
+    }
+
+    // Original single-shot voice mode
     if (voiceInputState === 'processing') {
       return;
     }
@@ -926,6 +1069,7 @@ const SidePanel = () => {
     setIsHistoricalSession(false);
     setVoiceInputState('idle');
     currentTaskTextRef.current = '';
+    dialogueOrchestratorRef.current?.deactivate();
     speechCaptureRef.current.cancel();
     textToSpeechRef.current.stop();
 
@@ -1074,6 +1218,7 @@ const SidePanel = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      dialogueOrchestratorRef.current?.deactivate();
       speechCaptureRef.current.cancel();
       textToSpeechRef.current.stop();
       stopConnection();
@@ -1219,6 +1364,7 @@ const SidePanel = () => {
                         onStopTask={handleStopTask}
                         onMicClick={handleMicClick}
                         voiceInputState={voiceInputState}
+                        dialogueActive={dialogueEnabled && dialogueState !== DialogueState.IDLE}
                         disabled={!inputEnabled || isHistoricalSession}
                         showStopButton={showStopButton}
                         setContent={setter => {

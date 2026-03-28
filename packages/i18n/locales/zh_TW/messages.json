@@ -262,6 +262,18 @@
   "options_general_replayHistoricalTasks_desc": {
     "message": "啟用儲存與重播代理程式的步驟歷史紀錄 (此為實驗性功能，可能存在問題)"
   },
+  "options_general_enableDialogueMode": {
+    "message": "啟用語音對話模式"
+  },
+  "options_general_enableDialogueMode_desc": {
+    "message": "啟用後，麥克風保持開啟進行持續對話。AI 會在執行任務前詢問澄清問題。"
+  },
+  "options_general_dialogueSilenceTimeout": {
+    "message": "靜默超時（秒）"
+  },
+  "options_general_dialogueSilenceTimeout_desc": {
+    "message": "靜默後等待多長時間再提示用戶（1-30 秒）"
+  },
   "options_general_useElevenLabs": {
     "message": "使用 ElevenLabs 語音"
   },
@@ -330,6 +342,9 @@
   },
   "options_models_agents_planner": {
     "message": "制定並調整策略以完成任務"
+  },
+  "options_models_agents_dialogue": {
+    "message": "語音對話助手，用於任務澄清和旁白"
   },
   "options_models_labels_model": {
     "message": "模型"
@@ -489,6 +504,12 @@
   },
   "bg_cmd_stt_failed": {
     "message": "語音辨識失敗"
+  },
+  "bg_cmd_dialogue_noModel": {
+    "message": "未配置對話模型。請在設定中配置對話模型。"
+  },
+  "bg_cmd_dialogue_failed": {
+    "message": "對話處理失敗"
   },
   "bg_cmd_replay_noHistory": {
     "message": "未提供歷史工作階段 ID。"

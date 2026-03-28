@@ -15,6 +15,8 @@ export interface GeneralSettingsConfig {
   replayHistoricalTasks: boolean;
   useElevenLabs: boolean;
   elevenLabsVoiceId: string;
+  enableDialogueMode: boolean;
+  dialogueSilenceTimeoutMs: number;
 }
 
 export type GeneralSettingsStorage = BaseStorage<GeneralSettingsConfig> & {
@@ -38,6 +40,8 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettingsConfig = {
   replayHistoricalTasks: false,
   useElevenLabs: true,
   elevenLabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
+  enableDialogueMode: false,
+  dialogueSilenceTimeoutMs: 5000,
 };
 
 const storage = createStorage<GeneralSettingsConfig>('general-settings', DEFAULT_GENERAL_SETTINGS, {

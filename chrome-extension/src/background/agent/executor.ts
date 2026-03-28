@@ -39,6 +39,7 @@ export class Executor {
   private readonly navigator: NavigatorAgent;
   private readonly planner: PlannerAgent;
   private readonly context: AgentContext;
+  private formFieldResolver: ((value: string) => void) | null = null;
   private readonly plannerPrompt: PlannerPrompt;
   private readonly navigatorPrompt: NavigatorPrompt;
   private readonly generalSettings: GeneralSettingsConfig | undefined;
@@ -344,6 +345,25 @@ export class Executor {
 
   async pause(): Promise<void> {
     this.context.pause();
+  }
+
+  resolveFormField(value: string): void {
+    if (this.formFieldResolver) {
+      this.formFieldResolver(value);
+      this.formFieldResolver = null;
+    }
+  }
+
+  waitForFormField(timeoutMs = 120000): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      this.formFieldResolver = resolve;
+      setTimeout(() => {
+        if (this.formFieldResolver === resolve) {
+          this.formFieldResolver = null;
+          reject(new Error('Form field response timed out'));
+        }
+      }, timeoutMs);
+    });
   }
 
   async cleanup(): Promise<void> {

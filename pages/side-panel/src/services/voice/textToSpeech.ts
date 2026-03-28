@@ -14,6 +14,8 @@ interface QueuedSpeechRequest extends SpeechRequest {
 export interface TextToSpeechConfig {
   useElevenLabs: boolean;
   elevenLabsVoiceId: string;
+  onPlaybackStart?: () => void;
+  onPlaybackEnd?: () => void;
 }
 
 const DEFAULT_ELEVENLABS_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
@@ -30,6 +32,8 @@ export class TextToSpeechService {
   private readonly elevenLabsService = new ElevenLabsTTSService();
   private isPlaying = false;
   private playbackGeneration = 0;
+  private onPlaybackStart?: () => void;
+  private onPlaybackEnd?: () => void;
 
   configure(config: Partial<TextToSpeechConfig>): void {
     const env = import.meta.env as Record<string, string | undefined>;
@@ -42,6 +46,13 @@ export class TextToSpeechService {
       useElevenLabs: (config.useElevenLabs ?? true) && !!apiKey,
       voiceId,
     });
+
+    if (config.onPlaybackStart !== undefined) {
+      this.onPlaybackStart = config.onPlaybackStart;
+    }
+    if (config.onPlaybackEnd !== undefined) {
+      this.onPlaybackEnd = config.onPlaybackEnd;
+    }
   }
 
   isSupported(): boolean {
@@ -168,6 +179,8 @@ export class TextToSpeechService {
   private async playRequest(nextRequest: QueuedSpeechRequest): Promise<void> {
     const playbackGeneration = this.playbackGeneration;
 
+    this.onPlaybackStart?.();
+
     try {
       let played = false;
 
@@ -190,6 +203,7 @@ export class TextToSpeechService {
       this.currentUtterance = null;
       this.currentRequestText = '';
       this.isPlaying = false;
+      this.onPlaybackEnd?.();
       nextRequest.onComplete?.();
       this.flushQueue();
     }

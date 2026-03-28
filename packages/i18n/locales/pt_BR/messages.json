@@ -262,6 +262,18 @@
   "options_general_replayHistoricalTasks_desc": {
     "message": "Ativar o armazenamento e a reprodução do histórico de passos do agente (experimental, pode ter problemas)"
   },
+  "options_general_enableDialogueMode": {
+    "message": "Ativar modo de diálogo por voz"
+  },
+  "options_general_enableDialogueMode_desc": {
+    "message": "Quando ativado, o microfone permanece aberto para conversa contínua. A IA fará perguntas de esclarecimento antes de executar tarefas."
+  },
+  "options_general_dialogueSilenceTimeout": {
+    "message": "Tempo limite de silêncio (segundos)"
+  },
+  "options_general_dialogueSilenceTimeout_desc": {
+    "message": "Quanto tempo esperar após o silêncio antes de solicitar ao usuário (1-30 segundos)"
+  },
   "options_general_useElevenLabs": {
     "message": "Usar voz do ElevenLabs"
   },
@@ -333,6 +345,9 @@
   },
   "options_models_agents_planner": {
     "message": "Desenvolve e refina estratégias para completar tarefas"
+  },
+  "options_models_agents_dialogue": {
+    "message": "Assistente de diálogo por voz para esclarecimento de tarefas e narração"
   },
 
   "options_models_labels_model": {
@@ -495,6 +510,12 @@
   },
   "bg_cmd_stt_failed": {
     "message": "Reconhecimento de fala falhou"
+  },
+  "bg_cmd_dialogue_noModel": {
+    "message": "Nenhum modelo de diálogo configurado. Por favor, configure um modelo de diálogo nas configurações."
+  },
+  "bg_cmd_dialogue_failed": {
+    "message": "Processamento do diálogo falhou"
   },
   "bg_cmd_replay_noHistory": {
     "message": "Nenhum ID de sessão de histórico fornecido"

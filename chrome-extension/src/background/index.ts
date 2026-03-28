@@ -16,6 +16,7 @@ import { createChatModel } from './agent/helper';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { DEFAULT_AGENT_OPTIONS } from './agent/types';
 import { SpeechToTextService } from './services/speechToText';
+import { DialogueLlmService } from './services/dialogueLlm';
 import { injectBuildDomTreeScripts } from './browser/dom/service';
 import { analytics } from './services/analytics';
 
@@ -215,6 +216,94 @@ chrome.runtime.onConnect.addListener(port => {
                 error: error instanceof Error ? error.message : t('bg_cmd_stt_failed'),
               });
             }
+          }
+
+          case 'dialogue_chat': {
+            try {
+              if (!message.messages) {
+                return port.postMessage({ type: 'dialogue_chat_error', error: 'No messages provided' });
+              }
+
+              const providers = await llmProviderStore.getAllProviders();
+              const agentModels = await agentModelStore.getAllAgentModels();
+              const dialogueModel = agentModels[AgentNameEnum.Dialogue];
+
+              if (!dialogueModel) {
+                return port.postMessage({
+                  type: 'dialogue_chat_error',
+                  error: t('bg_cmd_dialogue_noModel'),
+                });
+              }
+
+              const dialogueService = DialogueLlmService.create(providers, agentModels);
+              const response = await dialogueService.chat(message.messages);
+
+              return port.postMessage({
+                type: 'dialogue_chat_result',
+                ...response,
+              });
+            } catch (error) {
+              logger.error('Dialogue chat failed:', error);
+              return port.postMessage({
+                type: 'dialogue_chat_error',
+                error: error instanceof Error ? error.message : t('bg_cmd_dialogue_failed'),
+              });
+            }
+          }
+
+          case 'dialogue_narrate': {
+            try {
+              const providers = await llmProviderStore.getAllProviders();
+              const agentModels = await agentModelStore.getAllAgentModels();
+              const dialogueService = DialogueLlmService.create(providers, agentModels);
+              const narration = await dialogueService.narrate({
+                events: message.events || [],
+                taskDescription: message.taskDescription || '',
+                previousNarration: message.previousNarration,
+              });
+
+              return port.postMessage({
+                type: 'dialogue_narrate_result',
+                narration,
+              });
+            } catch (error) {
+              logger.error('Dialogue narration failed:', error);
+              return port.postMessage({
+                type: 'dialogue_narrate_error',
+                error: error instanceof Error ? error.message : t('bg_cmd_dialogue_failed'),
+              });
+            }
+          }
+
+          case 'dialogue_form_field': {
+            try {
+              const providers = await llmProviderStore.getAllProviders();
+              const agentModels = await agentModelStore.getAllAgentModels();
+              const dialogueService = DialogueLlmService.create(providers, agentModels);
+              const response = await dialogueService.formFieldRequest(
+                message.fieldLabel || '',
+                message.fieldType || 'text',
+                { options: message.options },
+              );
+
+              return port.postMessage({
+                type: 'dialogue_form_field_result',
+                ...response,
+              });
+            } catch (error) {
+              logger.error('Dialogue form field request failed:', error);
+              return port.postMessage({
+                type: 'dialogue_form_field_error',
+                error: error instanceof Error ? error.message : t('bg_cmd_dialogue_failed'),
+              });
+            }
+          }
+
+          case 'form_field_response': {
+            if (currentExecutor && message.value !== undefined) {
+              currentExecutor.resolveFormField(message.value);
+            }
+            break;
           }
 
           case 'replay': {

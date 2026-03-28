@@ -262,6 +262,18 @@
   "options_general_replayHistoricalTasks_desc": {
     "message": "Enable storing and replaying of agent step history (experimental, may have issues)"
   },
+  "options_general_enableDialogueMode": {
+    "message": "Enable voice dialogue mode"
+  },
+  "options_general_enableDialogueMode_desc": {
+    "message": "When enabled, the microphone stays open for continuous conversation. The AI will ask clarifying questions before executing tasks."
+  },
+  "options_general_dialogueSilenceTimeout": {
+    "message": "Silence timeout (seconds)"
+  },
+  "options_general_dialogueSilenceTimeout_desc": {
+    "message": "How long to wait after silence before prompting the user (1-30 seconds)"
+  },
   "options_general_useElevenLabs": {
     "message": "Use ElevenLabs voice"
   },
@@ -334,6 +346,9 @@
   },
   "options_models_agents_planner": {
     "message": "Develops and refines strategies to complete tasks"
+  },
+  "options_models_agents_dialogue": {
+    "message": "Voice dialogue assistant for task clarification and narration"
   },
 
   "options_models_labels_model": {
@@ -496,6 +511,12 @@
   },
   "bg_cmd_stt_failed": {
     "message": "Speech recognition failed"
+  },
+  "bg_cmd_dialogue_noModel": {
+    "message": "No dialogue model configured. Please configure a dialogue model in settings."
+  },
+  "bg_cmd_dialogue_failed": {
+    "message": "Dialogue processing failed"
   },
   "bg_cmd_replay_noHistory": {
     "message": "No history session ID provided"

@@ -15,6 +15,7 @@ interface ChatInputProps {
   // Historical session ID - if provided, shows replay button instead of send button
   historicalSessionId?: string | null;
   onReplay?: (sessionId: string) => void;
+  dialogueActive?: boolean;
 }
 
 // File attachment interface
@@ -35,6 +36,7 @@ export default function ChatInput({
   isDarkMode = false,
   historicalSessionId,
   onReplay,
+  dialogueActive = false,
 }: ChatInputProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
@@ -289,7 +291,9 @@ export default function ChatInput({
                   disabled || isProcessingSpeech
                     ? 'cursor-not-allowed opacity-50'
                     : isRecording
-                      ? 'bg-red-500 text-white hover:bg-red-600'
+                      ? dialogueActive
+                        ? 'bg-green-500 text-white hover:bg-green-600'
+                        : 'bg-red-500 text-white hover:bg-red-600'
                       : hasVoiceError
                         ? 'bg-orange-500 text-white hover:bg-orange-600'
                         : isDarkMode
