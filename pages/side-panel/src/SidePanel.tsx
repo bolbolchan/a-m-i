@@ -12,6 +12,20 @@ import ChatInput from './components/ChatInput';
 import ChatHistoryList from './components/ChatHistoryList';
 import BookmarkList from './components/BookmarkList';
 import { EventType, type AgentEvent, ExecutionState } from './types/event';
+import {
+  buildAcceptedMessage,
+  buildCompletedMessage,
+  buildExecutionStartedMessage,
+  buildExecutionStepMessage,
+  buildFinalizingMessage,
+  buildMicrophoneListeningMessage,
+  buildNextActionMessage,
+  buildPlanningMessage,
+  buildSummaryMessage,
+} from '@src/services/voice/voiceMessageNormalizer';
+import { routeVoiceCommand } from '@src/services/voice/voiceCommandRouter';
+import { SpeechCaptureService, convertBlobToDataUrl } from '@src/services/voice/speechCapture';
+import { TextToSpeechService } from '@src/services/voice/textToSpeech';
 import './SidePanel.css';
 
 // Declare chrome API types
@@ -20,6 +34,8 @@ declare global {
     chrome: typeof chrome;
   }
 }
+
+type VoiceInputState = 'idle' | 'listening' | 'processing' | 'error';
 
 const SidePanel = () => {
   const progressMessage = 'Showing progress...';
@@ -34,8 +50,7 @@ const SidePanel = () => {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [favoritePrompts, setFavoritePrompts] = useState<FavoritePrompt[]>([]);
   const [hasConfiguredModels, setHasConfiguredModels] = useState<boolean | null>(null); // null = loading, false = no models, true = has models
-  const [isRecording, setIsRecording] = useState(false);
-  const [isProcessingSpeech, setIsProcessingSpeech] = useState(false);
+  const [voiceInputState, setVoiceInputState] = useState<VoiceInputState>('idle');
   const [isReplaying, setIsReplaying] = useState(false);
   const [replayEnabled, setReplayEnabled] = useState(false);
   const sessionIdRef = useRef<string | null>(null);
@@ -44,9 +59,15 @@ const SidePanel = () => {
   const heartbeatIntervalRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const setInputTextRef = useRef<((text: string) => void) | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const recordingTimerRef = useRef<number | null>(null);
+  const speechCaptureRef = useRef(new SpeechCaptureService());
+  const textToSpeechRef = useRef(new TextToSpeechService());
+  const currentTaskTextRef = useRef('');
+  const handleSpeechResultRef = useRef<((text: string) => void) | null>(null);
+  const handleSpeechErrorRef = useRef<((errorMessage: string) => void) | null>(null);
+  const hasSpokenPlanningRef = useRef(false);
+  const hasSpokenExecutionStartRef = useRef(false);
+  const hasSpokenFinalizingRef = useRef(false);
+  const lastProgressAnnouncementRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
 
   // Check for dark mode preference
   useEffect(() => {
@@ -80,9 +101,17 @@ const SidePanel = () => {
     try {
       const settings = await generalSettingsStore.getSettings();
       setReplayEnabled(settings.replayHistoricalTasks);
+      textToSpeechRef.current.configure({
+        useElevenLabs: settings.useElevenLabs,
+        elevenLabsVoiceId: settings.elevenLabsVoiceId,
+      });
     } catch (error) {
       console.error('Error loading general settings:', error);
       setReplayEnabled(false);
+      textToSpeechRef.current.configure({
+        useElevenLabs: false,
+        elevenLabsVoiceId: '',
+      });
     }
   }, []);
 
@@ -147,6 +176,38 @@ const SidePanel = () => {
     }
   }, []);
 
+  const speakSystemMessage = useCallback((text: string, interrupt = false) => {
+    textToSpeechRef.current.speak({
+      text,
+      interrupt,
+      rate: 1,
+    });
+  }, []);
+
+  const speakProgressAnnouncement = useCallback(
+    (content?: string | null) => {
+      const announcement = buildExecutionStepMessage(content);
+      const key = announcement.toLowerCase();
+      const now = Date.now();
+
+      if (!announcement) {
+        return;
+      }
+
+      if (lastProgressAnnouncementRef.current.key === key && now - lastProgressAnnouncementRef.current.at < 6000) {
+        return;
+      }
+
+      if (now - lastProgressAnnouncementRef.current.at < 3500) {
+        return;
+      }
+
+      lastProgressAnnouncementRef.current = { key, at: now };
+      speakSystemMessage(announcement);
+    },
+    [speakSystemMessage],
+  );
+
   const handleTaskState = useCallback(
     (event: AgentEvent) => {
       const { actor, state, timestamp, data } = event;
@@ -160,12 +221,19 @@ const SidePanel = () => {
             case ExecutionState.TASK_START:
               // Reset historical session flag when a new task starts
               setIsHistoricalSession(false);
+              hasSpokenPlanningRef.current = false;
+              hasSpokenExecutionStartRef.current = false;
+              hasSpokenFinalizingRef.current = false;
+              lastProgressAnnouncementRef.current = { key: '', at: 0 };
               break;
             case ExecutionState.TASK_OK:
               setIsFollowUpMode(true);
               setInputEnabled(true);
               setShowStopButton(false);
               setIsReplaying(false);
+              speakSystemMessage(buildCompletedMessage(), true);
+              speakSystemMessage(buildSummaryMessage(currentTaskTextRef.current, content));
+              speakSystemMessage(buildNextActionMessage(content));
               break;
             case ExecutionState.TASK_FAIL:
               setIsFollowUpMode(true);
@@ -173,6 +241,7 @@ const SidePanel = () => {
               setShowStopButton(false);
               setIsReplaying(false);
               skip = false;
+              textToSpeechRef.current.stop();
               break;
             case ExecutionState.TASK_CANCEL:
               setIsFollowUpMode(false);
@@ -180,6 +249,7 @@ const SidePanel = () => {
               setShowStopButton(false);
               setIsReplaying(false);
               skip = false;
+              textToSpeechRef.current.stop();
               break;
             case ExecutionState.TASK_PAUSE:
               break;
@@ -196,6 +266,10 @@ const SidePanel = () => {
           switch (state) {
             case ExecutionState.STEP_START:
               displayProgress = true;
+              if (!hasSpokenPlanningRef.current) {
+                hasSpokenPlanningRef.current = true;
+                speakSystemMessage(buildPlanningMessage());
+              }
               break;
             case ExecutionState.STEP_OK:
               skip = false;
@@ -214,6 +288,10 @@ const SidePanel = () => {
           switch (state) {
             case ExecutionState.STEP_START:
               displayProgress = true;
+              if (!hasSpokenExecutionStartRef.current) {
+                hasSpokenExecutionStartRef.current = true;
+                speakSystemMessage(buildExecutionStartedMessage());
+              }
               break;
             case ExecutionState.STEP_OK:
               displayProgress = false;
@@ -227,8 +305,8 @@ const SidePanel = () => {
               break;
             case ExecutionState.ACT_START:
               if (content !== 'cache_content') {
-                // skip to display caching content
                 skip = false;
+                speakProgressAnnouncement(content);
               }
               break;
             case ExecutionState.ACT_OK:
@@ -247,6 +325,10 @@ const SidePanel = () => {
           switch (state) {
             case ExecutionState.STEP_START:
               displayProgress = true;
+              if (!hasSpokenFinalizingRef.current) {
+                hasSpokenFinalizingRef.current = true;
+                speakSystemMessage(buildFinalizingMessage());
+              }
               break;
             case ExecutionState.STEP_OK:
               skip = false;
@@ -280,7 +362,7 @@ const SidePanel = () => {
         });
       }
     },
-    [appendMessage],
+    [appendMessage, speakSystemMessage],
   );
 
   // Stop heartbeat and close connection
@@ -320,19 +402,9 @@ const SidePanel = () => {
           setInputEnabled(true);
           setShowStopButton(false);
         } else if (message && message.type === 'speech_to_text_result') {
-          // Handle speech-to-text result
-          if (message.text && setInputTextRef.current) {
-            setInputTextRef.current(message.text);
-          }
-          setIsProcessingSpeech(false);
+          handleSpeechResultRef.current?.(message.text || '');
         } else if (message && message.type === 'speech_to_text_error') {
-          // Handle speech-to-text error
-          appendMessage({
-            actor: Actors.SYSTEM,
-            content: message.error || t('chat_stt_recognitionFailed'),
-            timestamp: Date.now(),
-          });
-          setIsProcessingSpeech(false);
+          handleSpeechErrorRef.current?.(message.error || t('chat_stt_recognitionFailed'));
         } else if (message && message.type === 'heartbeat_ack') {
           console.log('Heartbeat acknowledged');
         }
@@ -348,6 +420,7 @@ const SidePanel = () => {
         }
         setInputEnabled(true);
         setShowStopButton(false);
+        setVoiceInputState(currentState => (currentState === 'processing' ? 'error' : currentState));
       });
 
       // Setup heartbeat interval
@@ -441,6 +514,7 @@ const SidePanel = () => {
       const newTaskId = newSession.id;
       setCurrentSessionId(newTaskId);
       sessionIdRef.current = newTaskId;
+      currentTaskTextRef.current = historyData.task || '';
 
       // Send replay command to background
       setInputEnabled(false);
@@ -595,6 +669,8 @@ const SidePanel = () => {
         sessionIdRef.current = sessionId;
       }
 
+      currentTaskTextRef.current = trimmedText;
+
       const userMessage = {
         actor: Actors.USER,
         content: displayText || text, // Use display text for chat UI, full text for background service
@@ -643,6 +719,183 @@ const SidePanel = () => {
     }
   };
 
+  const handleVoiceRecognitionError = useCallback(
+    (errorMessage: string) => {
+      setVoiceInputState('error');
+      appendMessage({
+        actor: Actors.SYSTEM,
+        content: errorMessage,
+        timestamp: Date.now(),
+      });
+    },
+    [appendMessage],
+  );
+
+  const handleVoiceRecognitionResult = useCallback(
+    async (text: string) => {
+      const trimmedText = text.trim();
+
+      if (!trimmedText) {
+        handleVoiceRecognitionError('La transcription vocale est vide.');
+        return;
+      }
+
+      setInputTextRef.current?.(trimmedText);
+      setVoiceInputState('idle');
+
+      const immediateConfirmation = buildAcceptedMessage(trimmedText);
+      await textToSpeechRef.current.speakAndWait(
+        {
+          text: immediateConfirmation,
+          interrupt: true,
+          rate: 1,
+        },
+        1200,
+      );
+
+      const routedCommand = routeVoiceCommand(trimmedText);
+      if (routedCommand.type === 'ambiguous') {
+        appendMessage({
+          actor: Actors.SYSTEM,
+          content: routedCommand.message,
+          timestamp: Date.now(),
+        });
+      }
+
+      if (routedCommand.type === 'action') {
+        switch (routedCommand.command) {
+          case 'annule':
+            speakSystemMessage(routedCommand.confirmation, true);
+            try {
+              portRef.current?.postMessage({
+                type: 'cancel_task',
+              });
+            } catch (err) {
+              const errorMessage = err instanceof Error ? err.message : String(err);
+              appendMessage({
+                actor: Actors.SYSTEM,
+                content: errorMessage,
+                timestamp: Date.now(),
+              });
+            }
+            setInputEnabled(true);
+            setShowStopButton(false);
+            textToSpeechRef.current.stop();
+            setInputTextRef.current?.('');
+            return;
+          case 'repete':
+            if (!textToSpeechRef.current.repeatLast()) {
+              appendMessage({
+                actor: Actors.SYSTEM,
+                content: 'Aucune annonce vocale recente a repeter.',
+                timestamp: Date.now(),
+              });
+            }
+            setInputTextRef.current?.('');
+            return;
+          case 'reviens':
+            speakSystemMessage(routedCommand.confirmation, true);
+            if (showHistory) {
+              setShowHistory(false);
+            } else {
+              appendMessage({
+                actor: Actors.SYSTEM,
+                content: "La commande 'reviens' n'est disponible que depuis l'historique.",
+                timestamp: Date.now(),
+              });
+            }
+            setInputTextRef.current?.('');
+            return;
+          default:
+            break;
+        }
+      }
+
+      if (routedCommand.type === 'fallback') {
+        speakSystemMessage(routedCommand.confirmation, false);
+      }
+
+      await handleSendMessage(trimmedText, trimmedText);
+      setInputTextRef.current?.('');
+    },
+    [appendMessage, handleSendMessage, handleVoiceRecognitionError, showHistory, speakSystemMessage],
+  );
+
+  useEffect(() => {
+    handleSpeechResultRef.current = text => {
+      void handleVoiceRecognitionResult(text);
+    };
+    handleSpeechErrorRef.current = handleVoiceRecognitionError;
+  }, [handleVoiceRecognitionError, handleVoiceRecognitionResult]);
+
+  const openMicrophonePermissionPage = useCallback(() => {
+    const permissionUrl = chrome.runtime.getURL('permission/index.html');
+    window.open(permissionUrl, '_blank', 'popup,width=460,height=640');
+  }, []);
+
+  const handleMicClick = async () => {
+    if (voiceInputState === 'processing') {
+      return;
+    }
+
+    if (speechCaptureRef.current.isRecording()) {
+      setVoiceInputState('processing');
+      speechCaptureRef.current.stop();
+      return;
+    }
+
+    if (!SpeechCaptureService.isSupported()) {
+      handleVoiceRecognitionError(`${t('chat_stt_microphone_accessFailed')}Browser does not support audio recording.`);
+      return;
+    }
+
+    setVoiceInputState('idle');
+
+    try {
+      await speechCaptureRef.current.start(async audioBlob => {
+        if (!audioBlob || audioBlob.size === 0) {
+          setVoiceInputState('idle');
+          return;
+        }
+
+        try {
+          const base64Audio = await convertBlobToDataUrl(audioBlob);
+
+          if (!portRef.current) {
+            setupConnection();
+          }
+
+          setVoiceInputState('processing');
+          await sendMessage({
+            type: 'speech_to_text',
+            audio: base64Audio,
+          });
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : t('chat_stt_processingFailed');
+          handleVoiceRecognitionError(errorMessage);
+        }
+      });
+
+      setVoiceInputState('listening');
+      speakSystemMessage(buildMicrophoneListeningMessage(), true);
+    } catch (error) {
+      let errorMessage = t('chat_stt_microphone_accessFailed');
+
+      if (error instanceof Error) {
+        if (error.name === 'NotAllowedError') {
+          openMicrophonePermissionPage();
+          errorMessage += t('chat_stt_microphone_grantPermission');
+        } else if (error.name === 'NotFoundError') {
+          errorMessage += t('chat_stt_microphone_notFound');
+        } else {
+          errorMessage += error.message;
+        }
+      }
+
+      handleVoiceRecognitionError(errorMessage);
+    }
+  };
+
   const handleStopTask = async () => {
     try {
       portRef.current?.postMessage({
@@ -659,6 +912,7 @@ const SidePanel = () => {
     }
     setInputEnabled(true);
     setShowStopButton(false);
+    textToSpeechRef.current.stop();
   };
 
   const handleNewChat = () => {
@@ -670,6 +924,10 @@ const SidePanel = () => {
     setShowStopButton(false);
     setIsFollowUpMode(false);
     setIsHistoricalSession(false);
+    setVoiceInputState('idle');
+    currentTaskTextRef.current = '';
+    speechCaptureRef.current.cancel();
+    textToSpeechRef.current.stop();
 
     // Disconnect any existing connection
     stopConnection();
@@ -816,15 +1074,8 @@ const SidePanel = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
-      // Stop recording if active
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.stop();
-      }
-      // Clear recording timer
-      if (recordingTimerRef.current) {
-        clearTimeout(recordingTimerRef.current);
-        recordingTimerRef.current = null;
-      }
+      speechCaptureRef.current.cancel();
+      textToSpeechRef.current.stop();
       stopConnection();
     };
   }, [stopConnection]);
@@ -834,170 +1085,6 @@ const SidePanel = () => {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
-
-  const handleMicClick = async () => {
-    if (isRecording) {
-      // Stop recording
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.stop();
-      }
-      // Clear the timer
-      if (recordingTimerRef.current) {
-        clearTimeout(recordingTimerRef.current);
-        recordingTimerRef.current = null;
-      }
-      setIsRecording(false);
-      return;
-    }
-
-    try {
-      // First check if permission is already granted
-      const permissionStatus = await navigator.permissions.query({ name: 'microphone' as PermissionName });
-
-      if (permissionStatus.state === 'denied') {
-        appendMessage({
-          actor: Actors.SYSTEM,
-          content: t('chat_stt_microphone_permissionDenied'),
-          timestamp: Date.now(),
-        });
-        return;
-      }
-
-      // If permission is not granted, open permission page
-      if (permissionStatus.state !== 'granted') {
-        const permissionUrl = chrome.runtime.getURL('permission/index.html');
-
-        // Open permission page in a new window
-        chrome.windows.create(
-          {
-            url: permissionUrl,
-            type: 'popup',
-            width: 500,
-            height: 600,
-          },
-          createdWindow => {
-            if (createdWindow?.id) {
-              // Listen for window close to check permission status
-              chrome.windows.onRemoved.addListener(function onWindowClose(windowId) {
-                if (windowId === createdWindow.id) {
-                  chrome.windows.onRemoved.removeListener(onWindowClose);
-                  // Check permission status after window closes
-                  setTimeout(async () => {
-                    try {
-                      const newPermissionStatus = await navigator.permissions.query({
-                        name: 'microphone' as PermissionName,
-                      });
-                      // Only retry if permission was granted
-                      if (newPermissionStatus.state === 'granted') {
-                        handleMicClick();
-                      }
-                      // If denied or prompt, do nothing - let user manually try again
-                    } catch (error) {
-                      console.error('Failed to check permission status:', error);
-                    }
-                  }, 500);
-                }
-              });
-            }
-          },
-        );
-        return;
-      }
-
-      // Permission granted - proceed with recording
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-
-      // Clear previous audio chunks
-      audioChunksRef.current = [];
-
-      // Create MediaRecorder
-      const mediaRecorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = mediaRecorder;
-
-      // Handle data available event
-      mediaRecorder.ondataavailable = event => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      // Handle stop event
-      mediaRecorder.onstop = async () => {
-        // Stop all tracks to release microphone
-        stream.getTracks().forEach(track => track.stop());
-
-        if (audioChunksRef.current.length > 0) {
-          // Create audio blob
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-
-          // Convert blob to base64
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            const base64Audio = reader.result as string;
-
-            // Setup connection if not exists
-            if (!portRef.current) {
-              setupConnection();
-            }
-
-            // Send audio to backend for speech-to-text conversion
-            try {
-              setIsProcessingSpeech(true);
-              portRef.current?.postMessage({
-                type: 'speech_to_text',
-                audio: base64Audio,
-              });
-            } catch (error) {
-              console.error('Failed to send audio for speech-to-text:', error);
-              appendMessage({
-                actor: Actors.SYSTEM,
-                content: t('chat_stt_processingFailed'),
-                timestamp: Date.now(),
-              });
-              setIsRecording(false);
-              setIsProcessingSpeech(false);
-            }
-          };
-          reader.readAsDataURL(audioBlob);
-        }
-      };
-
-      // Set up 2-minute duration limit
-      const maxDuration = 2 * 60 * 1000;
-      recordingTimerRef.current = window.setTimeout(() => {
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-          mediaRecorderRef.current.stop();
-        }
-        setIsRecording(false);
-        setIsProcessingSpeech(true);
-        recordingTimerRef.current = null;
-      }, maxDuration);
-
-      // Start recording
-      mediaRecorder.start();
-      setIsRecording(true);
-    } catch (error) {
-      console.error('Error accessing microphone:', error);
-
-      let errorMessage = t('chat_stt_microphone_accessFailed');
-      if (error instanceof Error) {
-        if (error.name === 'NotAllowedError') {
-          errorMessage += t('chat_stt_microphone_grantPermission');
-        } else if (error.name === 'NotFoundError') {
-          errorMessage += t('chat_stt_microphone_notFound');
-        } else {
-          errorMessage += error.message;
-        }
-      }
-
-      appendMessage({
-        actor: Actors.SYSTEM,
-        content: errorMessage,
-        timestamp: Date.now(),
-      });
-      setIsRecording(false);
-    }
-  };
 
   return (
     <div>
@@ -1131,8 +1218,7 @@ const SidePanel = () => {
                         onSendMessage={handleSendMessage}
                         onStopTask={handleStopTask}
                         onMicClick={handleMicClick}
-                        isRecording={isRecording}
-                        isProcessingSpeech={isProcessingSpeech}
+                        voiceInputState={voiceInputState}
                         disabled={!inputEnabled || isHistoricalSession}
                         showStopButton={showStopButton}
                         setContent={setter => {
@@ -1169,8 +1255,7 @@ const SidePanel = () => {
                       onSendMessage={handleSendMessage}
                       onStopTask={handleStopTask}
                       onMicClick={handleMicClick}
-                      isRecording={isRecording}
-                      isProcessingSpeech={isProcessingSpeech}
+                      voiceInputState={voiceInputState}
                       disabled={!inputEnabled || isHistoricalSession}
                       showStopButton={showStopButton}
                       setContent={setter => {

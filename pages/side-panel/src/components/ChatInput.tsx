@@ -7,8 +7,7 @@ interface ChatInputProps {
   onSendMessage: (text: string, displayText?: string) => void;
   onStopTask: () => void;
   onMicClick?: () => void;
-  isRecording?: boolean;
-  isProcessingSpeech?: boolean;
+  voiceInputState?: 'idle' | 'listening' | 'processing' | 'error';
   disabled: boolean;
   showStopButton: boolean;
   setContent?: (setter: (text: string) => void) => void;
@@ -29,8 +28,7 @@ export default function ChatInput({
   onSendMessage,
   onStopTask,
   onMicClick,
-  isRecording = false,
-  isProcessingSpeech = false,
+  voiceInputState = 'idle',
   disabled,
   showStopButton,
   setContent,
@@ -40,6 +38,9 @@ export default function ChatInput({
 }: ChatInputProps) {
   const [text, setText] = useState('');
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
+  const isRecording = voiceInputState === 'listening';
+  const isProcessingSpeech = voiceInputState === 'processing';
+  const hasVoiceError = voiceInputState === 'error';
   const isSendButtonDisabled = useMemo(
     () => disabled || (text.trim() === '' && attachedFiles.length === 0),
     [disabled, text, attachedFiles],
@@ -280,16 +281,20 @@ export default function ChatInput({
                     ? t('chat_stt_processing')
                     : isRecording
                       ? t('chat_stt_recording_stop')
-                      : t('chat_stt_input_start')
+                      : hasVoiceError
+                        ? t('chat_stt_processingFailed')
+                        : t('chat_stt_input_start')
                 }
                 className={`rounded-md p-1.5 transition-colors ${
                   disabled || isProcessingSpeech
                     ? 'cursor-not-allowed opacity-50'
                     : isRecording
                       ? 'bg-red-500 text-white hover:bg-red-600'
-                      : isDarkMode
-                        ? 'text-gray-400 hover:bg-slate-700 hover:text-gray-200'
-                        : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700'
+                      : hasVoiceError
+                        ? 'bg-orange-500 text-white hover:bg-orange-600'
+                        : isDarkMode
+                          ? 'text-gray-400 hover:bg-slate-700 hover:text-gray-200'
+                          : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700'
                 }`}>
                 {isProcessingSpeech ? (
                   <AiOutlineLoading3Quarters className="size-4 animate-spin" />

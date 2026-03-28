@@ -23,6 +23,8 @@ import {
 } from '@extension/storage';
 import { t } from '@extension/i18n';
 
+const OPENAI_SPEECH_TO_TEXT_MODELS = ['gpt-4o-mini-transcribe', 'gpt-4o-transcribe', 'whisper-1'];
+
 // Helper function to check if a model is an OpenAI reasoning model (O-series or GPT-5 models)
 function isOpenAIReasoningModel(modelName: string): boolean {
   // Extract the model name without provider prefix if present
@@ -709,6 +711,28 @@ export const ModelSettings = ({ isDarkMode = false }: ModelSettingsProps) => {
       console.error('Error saving speech-to-text model:', error);
     }
   };
+
+  const speechToTextOptions = Object.entries(providers).flatMap(([provider, config]) => {
+    const providerName = config.name || provider;
+
+    if (config.type === ProviderTypeEnum.Gemini) {
+      return (config.modelNames || []).map(model => ({
+        provider,
+        providerName,
+        model,
+      }));
+    }
+
+    if (config.type === ProviderTypeEnum.OpenAI || config.type === ProviderTypeEnum.CustomOpenAI) {
+      return OPENAI_SPEECH_TO_TEXT_MODELS.map(model => ({
+        provider,
+        providerName,
+        model,
+      }));
+    }
+
+    return [];
+  });
 
   const renderModelSelect = (agentName: AgentNameEnum) => (
     <div
@@ -1658,17 +1682,11 @@ export const ModelSettings = ({ isDarkMode = false }: ModelSettingsProps) => {
               value={selectedSpeechToTextModel}
               onChange={e => handleSpeechToTextModelChange(e.target.value)}>
               <option value="">{t('options_models_chooseModel')}</option>
-              {/* Filter available models to show only Gemini models */}
-              {availableModels
-                .filter(({ provider }) => {
-                  const providerConfig = providers[provider];
-                  return providerConfig?.type === ProviderTypeEnum.Gemini;
-                })
-                .map(({ provider, providerName, model }) => (
-                  <option key={`${provider}>${model}`} value={`${provider}>${model}`}>
-                    {`${providerName} > ${model}`}
-                  </option>
-                ))}
+              {speechToTextOptions.map(({ provider, providerName, model }) => (
+                <option key={`${provider}>${model}`} value={`${provider}>${model}`}>
+                  {`${providerName} > ${model}`}
+                </option>
+              ))}
             </select>
           </div>
         </div>

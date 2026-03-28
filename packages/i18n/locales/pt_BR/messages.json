@@ -146,7 +146,7 @@
     "message": "Falha ao processar gravação de fala"
   },
   "chat_stt_model_notFound": {
-    "message": "Nenhum modelo de conversão de fala para texto configurado ou não é um modelo Gemini. Por favor, configure um modelo Gemini nas configurações."
+    "message": "Nenhum modelo de conversão de fala para texto configurado ou provedor não suportado. Por favor, configure um modelo Gemini ou OpenAI nas configurações."
   },
   "chat_stt_recognitionFailed": {
     "message": "Reconhecimento de fala falhou"
@@ -262,6 +262,18 @@
   "options_general_replayHistoricalTasks_desc": {
     "message": "Ativar o armazenamento e a reprodução do histórico de passos do agente (experimental, pode ter problemas)"
   },
+  "options_general_useElevenLabs": {
+    "message": "Usar voz do ElevenLabs"
+  },
+  "options_general_useElevenLabs_desc": {
+    "message": "Usa o ElevenLabs para feedback falado quando uma chave de API está disponível no ambiente da extensão."
+  },
+  "options_general_elevenLabsVoiceId": {
+    "message": "ID da voz do ElevenLabs"
+  },
+  "options_general_elevenLabsVoiceId_desc": {
+    "message": "ID de voz usado para feedback falado natural. Usa a voz do navegador como fallback se indisponível."
+  },
   "options_models_providers_header": {
     "message": "Provedores de LLM"
   },
@@ -336,7 +348,7 @@
     "message": "Raciocínio"
   },
   "options_models_stt_desc": {
-    "message": "Configure o modelo Gemini usado para converter fala em texto ao usar o recurso de microfone."
+    "message": "Configure o modelo Gemini ou OpenAI usado para converter fala em texto ao usar o recurso de microfone."
   },
   "options_models_chooseModel": {
     "message": "Escolher Modelo"

@@ -1,5 +1,10 @@
 import { useState, useEffect } from 'react';
-import { type GeneralSettingsConfig, generalSettingsStore, DEFAULT_GENERAL_SETTINGS } from '@extension/storage';
+import {
+  type GeneralSettingsConfig,
+  generalSettingsStore,
+  DEFAULT_ELEVENLABS_VOICE_ID,
+  DEFAULT_GENERAL_SETTINGS,
+} from '@extension/storage';
 import { t } from '@extension/i18n';
 
 interface GeneralSettingsProps {
@@ -227,6 +232,53 @@ export const GeneralSettings = ({ isDarkMode = false }: GeneralSettingsProps) =>
                 <span className="sr-only">{t('options_general_replayHistoricalTasks')}</span>
               </label>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className={`text-base font-medium ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
+                {t('options_general_useElevenLabs')}
+              </h3>
+              <p className={`text-sm font-normal ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                {t('options_general_useElevenLabs_desc')}
+              </p>
+            </div>
+            <div className="relative inline-flex cursor-pointer items-center">
+              <input
+                id="useElevenLabs"
+                type="checkbox"
+                checked={settings.useElevenLabs}
+                onChange={e => updateSetting('useElevenLabs', e.target.checked)}
+                className="peer sr-only"
+              />
+              <label
+                htmlFor="useElevenLabs"
+                className={`peer h-6 w-11 rounded-full ${isDarkMode ? 'bg-slate-600' : 'bg-gray-200'} after:absolute after:left-[2px] after:top-[2px] after:size-5 after:rounded-full after:border after:border-gray-300 after:bg-white after:transition-all after:content-[''] peer-checked:bg-blue-600 peer-checked:after:translate-x-full peer-checked:after:border-white peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300`}>
+                <span className="sr-only">{t('options_general_useElevenLabs')}</span>
+              </label>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className={`text-base font-medium ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
+                {t('options_general_elevenLabsVoiceId')}
+              </h3>
+              <p className={`text-sm font-normal ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                {t('options_general_elevenLabsVoiceId_desc')}
+              </p>
+            </div>
+            <label htmlFor="elevenLabsVoiceId" className="sr-only">
+              {t('options_general_elevenLabsVoiceId')}
+            </label>
+            <input
+              id="elevenLabsVoiceId"
+              type="text"
+              value={settings.elevenLabsVoiceId}
+              onChange={e => updateSetting('elevenLabsVoiceId', e.target.value)}
+              placeholder={DEFAULT_ELEVENLABS_VOICE_ID}
+              className={`w-56 rounded-md border ${isDarkMode ? 'border-slate-600 bg-slate-700 text-gray-200' : 'border-gray-300 bg-white text-gray-700'} px-3 py-2`}
+            />
           </div>
         </div>
       </div>

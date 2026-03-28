@@ -146,7 +146,7 @@
     "message": "Failed to process speech recording"
   },
   "chat_stt_model_notFound": {
-    "message": "No speech-to-text model configured or not a Gemini model. Please configure a Gemini model in settings."
+    "message": "No speech-to-text model configured or unsupported provider. Please configure a Gemini or OpenAI speech-to-text model in settings."
   },
   "chat_stt_recognitionFailed": {
     "message": "Speech recognition failed"
@@ -262,6 +262,18 @@
   "options_general_replayHistoricalTasks_desc": {
     "message": "Enable storing and replaying of agent step history (experimental, may have issues)"
   },
+  "options_general_useElevenLabs": {
+    "message": "Use ElevenLabs voice"
+  },
+  "options_general_useElevenLabs_desc": {
+    "message": "Use ElevenLabs for spoken feedback when an API key is available in the extension environment."
+  },
+  "options_general_elevenLabsVoiceId": {
+    "message": "ElevenLabs voice ID"
+  },
+  "options_general_elevenLabsVoiceId_desc": {
+    "message": "Voice ID used for natural spoken feedback. Falls back to browser speech if unavailable."
+  },
 
   "options_models_providers_header": {
     "message": "LLM Providers"
@@ -337,7 +349,7 @@
     "message": "Reasoning"
   },
   "options_models_stt_desc": {
-    "message": "Configure the Gemini model used for converting speech to text when using the microphone feature."
+    "message": "Configure the Gemini or OpenAI model used for converting speech to text when using the microphone feature."
   },
   "options_models_chooseModel": {
     "message": "Choose Model"

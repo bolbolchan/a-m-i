@@ -146,7 +146,7 @@
     "message": "處理語音輸入失敗"
   },
   "chat_stt_model_notFound": {
-    "message": "尚未設定語音轉文字模型，或所選擇的不是 Gemini 模型。請在設定中選擇 Gemini 模型。"
+    "message": "尚未設定語音轉文字模型，或所選提供者不受支援。請在設定中選擇 Gemini 或 OpenAI 的語音轉文字模型。"
   },
   "chat_stt_recognitionFailed": {
     "message": "語音辨識失敗"
@@ -262,6 +262,18 @@
   "options_general_replayHistoricalTasks_desc": {
     "message": "啟用儲存與重播代理程式的步驟歷史紀錄 (此為實驗性功能，可能存在問題)"
   },
+  "options_general_useElevenLabs": {
+    "message": "使用 ElevenLabs 語音"
+  },
+  "options_general_useElevenLabs_desc": {
+    "message": "當擴充功能環境中提供 API 金鑰時，使用 ElevenLabs 播放語音回饋。"
+  },
+  "options_general_elevenLabsVoiceId": {
+    "message": "ElevenLabs 語音 ID"
+  },
+  "options_general_elevenLabsVoiceId_desc": {
+    "message": "用於自然語音回饋的 voice ID。若不可用，會自動退回瀏覽器語音。"
+  },
   "options_models_providers_header": {
     "message": "LLM 提供者"
   },
@@ -332,7 +344,7 @@
     "message": "推理"
   },
   "options_models_stt_desc": {
-    "message": "設定在使用麥克風功能時，將語音轉換為文字所使用的 Gemini 模型。"
+    "message": "設定在使用麥克風功能時，將語音轉換為文字所使用的 Gemini 或 OpenAI 模型。"
   },
   "options_models_chooseModel": {
     "message": "選擇模型"

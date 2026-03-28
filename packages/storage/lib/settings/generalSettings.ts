@@ -13,6 +13,8 @@ export interface GeneralSettingsConfig {
   displayHighlights: boolean;
   minWaitPageLoad: number;
   replayHistoricalTasks: boolean;
+  useElevenLabs: boolean;
+  elevenLabsVoiceId: string;
 }
 
 export type GeneralSettingsStorage = BaseStorage<GeneralSettingsConfig> & {
@@ -20,6 +22,8 @@ export type GeneralSettingsStorage = BaseStorage<GeneralSettingsConfig> & {
   getSettings: () => Promise<GeneralSettingsConfig>;
   resetToDefaults: () => Promise<void>;
 };
+
+export const DEFAULT_ELEVENLABS_VOICE_ID = '21m00Tcm4TlvDq8ikWAM';
 
 // Default settings
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettingsConfig = {
@@ -32,6 +36,8 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettingsConfig = {
   displayHighlights: true,
   minWaitPageLoad: 250,
   replayHistoricalTasks: false,
+  useElevenLabs: true,
+  elevenLabsVoiceId: DEFAULT_ELEVENLABS_VOICE_ID,
 };
 
 const storage = createStorage<GeneralSettingsConfig>('general-settings', DEFAULT_GENERAL_SETTINGS, {
