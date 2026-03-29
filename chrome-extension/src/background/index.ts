@@ -256,7 +256,7 @@ chrome.runtime.onConnect.addListener(port => {
               const providers = await llmProviderStore.getAllProviders();
               const agentModels = await agentModelStore.getAllAgentModels();
               const dialogueService = DialogueLlmService.create(providers, agentModels);
-              const narration = await dialogueService.narrate({
+              const result = await dialogueService.narrate({
                 events: message.events || [],
                 taskDescription: message.taskDescription || '',
                 previousNarration: message.previousNarration,
@@ -264,7 +264,8 @@ chrome.runtime.onConnect.addListener(port => {
 
               return port.postMessage({
                 type: 'dialogue_narrate_result',
-                narration,
+                narration: result.narration,
+                waitForUser: result.waitForUser,
               });
             } catch (error) {
               logger.error('Dialogue narration failed:', error);

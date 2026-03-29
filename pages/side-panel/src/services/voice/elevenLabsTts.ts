@@ -9,7 +9,7 @@ export interface ElevenLabsTTSConfig {
 }
 
 const DEFAULT_MODEL_ID = 'eleven_multilingual_v2';
-const DEFAULT_TIMEOUT_MS = 4000;
+const DEFAULT_TIMEOUT_MS = 10000;
 
 export class ElevenLabsTTSService {
   private config: ElevenLabsTTSConfig = {

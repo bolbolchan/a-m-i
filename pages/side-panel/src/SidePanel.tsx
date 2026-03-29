@@ -27,6 +27,7 @@ import { routeVoiceCommand } from '@src/services/voice/voiceCommandRouter';
 import { SpeechCaptureService, convertBlobToDataUrl } from '@src/services/voice/speechCapture';
 import { TextToSpeechService } from '@src/services/voice/textToSpeech';
 import { DialogueOrchestrator, DialogueState } from '@src/services/voice/dialogueOrchestrator';
+import { WakeWordDetector } from '@src/services/voice/wakeWordDetector';
 import './SidePanel.css';
 
 // Declare chrome API types
@@ -73,6 +74,7 @@ const SidePanel = () => {
   const lastProgressAnnouncementRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const dialogueOrchestratorRef = useRef<DialogueOrchestrator | null>(null);
   const dialogueEnabledRef = useRef(false);
+  const wakeWordRef = useRef<WakeWordDetector | null>(null);
 
   // Check for dark mode preference
   useEffect(() => {
@@ -463,11 +465,16 @@ const SidePanel = () => {
         } else if (message && message.type === 'dialogue_chat_error') {
           dialogueOrchestratorRef.current?.handleDialogueChatError();
         } else if (message && message.type === 'dialogue_narrate_result') {
-          dialogueOrchestratorRef.current?.handleDialogueNarrateResult(message.narration || '');
+          dialogueOrchestratorRef.current?.handleDialogueNarrateResult(
+            message.narration || '',
+            message.waitForUser === true,
+          );
         } else if (message && message.type === 'dialogue_narrate_error') {
           dialogueOrchestratorRef.current?.handleDialogueNarrateError();
         } else if (message && message.type === 'dialogue_form_field_result') {
           dialogueOrchestratorRef.current?.handleDialogueFormFieldResult(message);
+        } else if (message && message.type === 'dialogue_form_field_error') {
+          dialogueOrchestratorRef.current?.handleDialogueFormFieldError();
         } else if (message && message.type === 'heartbeat_ack') {
           console.log('Heartbeat acknowledged');
         }
@@ -905,16 +912,20 @@ const SidePanel = () => {
 
       const orchestrator = dialogueOrchestratorRef.current;
       if (orchestrator && orchestrator.getState() !== DialogueState.IDLE) {
-        // Deactivate dialogue
+        // Deactivate dialogue, resume wake word
         orchestrator.deactivate();
+        wakeWordRef.current?.resume();
         setVoiceInputState('idle');
         return;
       }
 
       // Activate dialogue - create orchestrator if needed
-      if (!orchestrator && portRef.current) {
+      if (!orchestrator) {
+        if (!portRef.current) {
+          setupConnection();
+        }
         dialogueOrchestratorRef.current = new DialogueOrchestrator({
-          port: portRef.current,
+          getPort: () => portRef.current,
           tts: textToSpeechRef.current,
           onStateChange: (newState: DialogueState) => {
             setDialogueState(newState);
@@ -954,6 +965,7 @@ const SidePanel = () => {
 
       if (dialogueOrchestratorRef.current) {
         try {
+          wakeWordRef.current?.pause();
           await dialogueOrchestratorRef.current.activate();
         } catch (error) {
           console.error('[Dialogue] Activation failed:', error);
@@ -1214,6 +1226,61 @@ const SidePanel = () => {
 
     loadFavorites();
   }, []);
+
+  // Alt+Space: panic button — stop everything, retake voice control
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'F2') {
+        e.preventDefault();
+
+        // Stop TTS
+        textToSpeechRef.current.stop();
+
+        // Cancel running task
+        if (portRef.current) {
+          try {
+            portRef.current.postMessage({ type: 'cancel_task' });
+          } catch {
+            // ignore
+          }
+        }
+
+        // Reset orchestrator to listening state
+        const orchestrator = dialogueOrchestratorRef.current;
+        if (orchestrator && dialogueEnabledRef.current) {
+          orchestrator.deactivate();
+          // Re-activate fresh
+          wakeWordRef.current?.pause();
+          orchestrator.activate().catch(() => {});
+        }
+
+        setInputEnabled(true);
+        setShowStopButton(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // Wake word detector: "Hey l'ami" activates dialogue mode
+  useEffect(() => {
+    if (!dialogueEnabled || !WakeWordDetector.isSupported()) return;
+
+    const detector = new WakeWordDetector();
+    wakeWordRef.current = detector;
+
+    detector.start(() => {
+      // Wake word detected — activate dialogue
+      if (dialogueOrchestratorRef.current?.getState() !== DialogueState.IDLE) return;
+      void handleMicClick();
+    });
+
+    return () => {
+      detector.stop();
+      wakeWordRef.current = null;
+    };
+  }, [dialogueEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Cleanup on unmount
   useEffect(() => {

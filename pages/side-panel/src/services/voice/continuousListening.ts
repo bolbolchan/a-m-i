@@ -3,6 +3,9 @@ import { convertBlobToDataUrl } from './speechCapture';
 export interface ContinuousListeningConfig {
   maxRecordingMs: number;
   silenceTimeoutMs: number;
+  endOfSpeechMs: number;
+  speechThresholdDb: number;
+  speechMinMs: number;
 }
 
 export type ContinuousListeningEvent =
@@ -15,24 +18,37 @@ export type ContinuousListeningEvent =
 const DEFAULT_CONFIG: ContinuousListeningConfig = {
   maxRecordingMs: 15000,
   silenceTimeoutMs: 5000,
+  endOfSpeechMs: 2000,
+  speechThresholdDb: -22,
+  speechMinMs: 600,
 };
 
 /**
- * Simplified continuous listening: keeps the mic stream open,
- * but only records when explicitly told to via startNextRecording().
- * The orchestrator controls when to record (after TTS finishes).
+ * Continuous listening with end-of-speech VAD.
+ * Recording starts when orchestrator calls startNextRecording().
+ * VAD monitors volume and stops recording after endOfSpeechMs of silence
+ * following detected speech. No VAD for speech START (avoids false triggers).
  */
 export class ContinuousListeningService {
   private config: ContinuousListeningConfig;
   private stream: MediaStream | null = null;
+  private audioContext: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private source: MediaStreamAudioSourceNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private audioChunks: Blob[] = [];
   private onEvent: ((event: ContinuousListeningEvent) => void) | null = null;
   private active = false;
   private muted = false;
+  private recording = false;
   private recordingTimeoutId: number | null = null;
   private silenceTimerId: number | null = null;
-  private recording = false;
+  private vadIntervalId: number | null = null;
+
+  // VAD state
+  private userSpeaking = false;
+  private speechStartTime: number | null = null;
+  private silenceStartTime: number | null = null;
 
   constructor(config?: Partial<ContinuousListeningConfig>) {
     this.config = { ...DEFAULT_CONFIG, ...config };
@@ -44,7 +60,6 @@ export class ContinuousListeningService {
     );
   }
 
-  /** Open the mic stream. Does NOT start recording yet. */
   async start(onEvent: (event: ContinuousListeningEvent) => void): Promise<void> {
     if (this.active) return;
     if (!ContinuousListeningService.isSupported()) {
@@ -61,41 +76,59 @@ export class ContinuousListeningService {
         autoGainControl: true,
       },
     });
+
+    // Setup audio analysis for VAD
+    this.audioContext = new AudioContext();
+    if (this.audioContext.state === 'suspended') {
+      await this.audioContext.resume();
+    }
+    this.analyser = this.audioContext.createAnalyser();
+    this.analyser.fftSize = 512;
+    this.analyser.smoothingTimeConstant = 0.8;
+    this.source = this.audioContext.createMediaStreamSource(this.stream);
+    this.source.connect(this.analyser);
   }
 
-  /** Close everything. */
   stop(): void {
     this.active = false;
     this.recording = false;
+    this.stopVad();
     this.clearTimers();
     this.stopRecordingInternal(false);
+
+    this.source?.disconnect();
+    this.source = null;
+    this.analyser = null;
+    if (this.audioContext?.state !== 'closed') {
+      void this.audioContext?.close();
+    }
+    this.audioContext = null;
+
     this.stream?.getTracks().forEach(track => track.stop());
     this.stream = null;
     this.onEvent = null;
   }
 
-  /** Mute: stop any active recording, discard audio. */
   mute(): void {
     this.muted = true;
+    this.stopVad();
     this.stopRecordingInternal(false);
     this.clearTimers();
   }
 
-  /** Unmute does NOT auto-start recording. Call startNextRecording() explicitly. */
   unmute(): void {
     this.muted = false;
   }
 
-  /**
-   * Start a single recording session (up to maxRecordingMs).
-   * When it ends, emits 'utterance_end' and stops.
-   * The orchestrator must call this again for the next turn.
-   */
   startNextRecording(): void {
     if (!this.stream || !this.active || this.muted || this.recording) return;
 
     this.recording = true;
+    this.userSpeaking = false;
+    this.speechStartTime = null;
+    this.silenceStartTime = null;
     this.audioChunks = [];
+
     this.mediaRecorder = new MediaRecorder(this.stream);
 
     this.mediaRecorder.ondataavailable = event => {
@@ -129,17 +162,20 @@ export class ContinuousListeningService {
     this.mediaRecorder.start(500);
     this.onEvent?.({ type: 'voice_start' });
 
-    // Auto-stop after max duration
+    // Start VAD monitoring for end-of-speech
+    this.startVad();
+
+    // Fallback: auto-stop after max duration
     this.recordingTimeoutId = window.setTimeout(() => {
       this.finishRecording();
     }, this.config.maxRecordingMs);
 
-    // Silence timeout (no speech for a while after recording started)
+    // Silence timeout for "silence prompt" (no speech at all)
     this.startSilenceTimer();
   }
 
-  /** Stop current recording and emit the audio. */
   finishRecording(): void {
+    this.stopVad();
     this.clearTimers();
     if (this.mediaRecorder?.state === 'recording') {
       this.mediaRecorder.stop();
@@ -162,7 +198,61 @@ export class ContinuousListeningService {
     this.config = { ...this.config, ...config };
   }
 
+  private startVad(): void {
+    if (!this.analyser) return;
+
+    const dataArray = new Uint8Array(this.analyser.frequencyBinCount);
+    const thresholdLinear = Math.pow(10, this.config.speechThresholdDb / 20);
+
+    this.vadIntervalId = window.setInterval(() => {
+      if (!this.active || !this.analyser || this.muted || !this.recording) return;
+
+      this.analyser.getByteTimeDomainData(dataArray);
+
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        const normalized = (dataArray[i] - 128) / 128;
+        sum += normalized * normalized;
+      }
+      const rms = Math.sqrt(sum / dataArray.length);
+      const isLoud = rms > thresholdLinear;
+
+      if (isLoud) {
+        this.silenceStartTime = null;
+
+        if (!this.userSpeaking) {
+          this.userSpeaking = true;
+          this.speechStartTime = Date.now();
+        }
+      } else if (this.userSpeaking) {
+        // User was speaking and now it's quiet
+        if (!this.silenceStartTime) {
+          this.silenceStartTime = Date.now();
+        }
+
+        const speechDuration = Date.now() - (this.speechStartTime || Date.now());
+        const silenceDuration = Date.now() - this.silenceStartTime;
+
+        // Only trigger end-of-speech if user spoke for at least speechMinMs
+        if (speechDuration >= this.config.speechMinMs && silenceDuration >= this.config.endOfSpeechMs) {
+          this.finishRecording();
+        }
+      }
+    }, 16); // ~60Hz monitoring
+  }
+
+  private stopVad(): void {
+    if (this.vadIntervalId !== null) {
+      clearInterval(this.vadIntervalId);
+      this.vadIntervalId = null;
+    }
+    this.userSpeaking = false;
+    this.speechStartTime = null;
+    this.silenceStartTime = null;
+  }
+
   private stopRecordingInternal(emit: boolean): void {
+    this.stopVad();
     this.clearTimers();
     this.recording = false;
 

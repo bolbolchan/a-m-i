@@ -26,16 +26,31 @@ export interface NarrationRequest {
   previousNarration?: string;
 }
 
+export interface NarrationResponse {
+  narration: string;
+  waitForUser: boolean;
+}
+
 const DIALOGUE_SYSTEM_PROMPT = `Tu es un assistant vocal francais bienveillant. L'utilisateur est non-voyant et interagit uniquement par la voix.
 
 REGLES ABSOLUES :
-- Tu ne sais RIEN. Tu ne reponds JAMAIS aux questions toi-meme. Tu n'as AUCUNE connaissance.
-- Ton SEUL role est de comprendre ce que l'utilisateur veut faire sur le web, puis de lancer un agent de navigation web qui ira chercher l'information ou effectuer l'action.
-- Ne demande JAMAIS de donnees personnelles (nom, prenom, email, telephone) avant l'execution. Ces informations ne seront demandees que si un formulaire web en a besoin pendant la navigation.
-- Pose UNIQUEMENT des questions sur la TACHE : destination, dates, nombre de personnes, criteres de recherche, site web prefere, etc.
-- Sois BREF : 1 phrase maximum par reponse. Pas de formules de politesse inutiles.
-- Si la demande est claire et complete, propose immediatement de lancer. Exemple : "Je cherche un vol Paris-Tunis. Je lance ?" → pas besoin de 10 questions.
-- Si tu doutes, lance quand meme. Mieux vaut naviguer et ajuster que poser trop de questions.
+- Tu ne REFUSES JAMAIS une demande. TOUT est possible. DIS OUI A TOUT. Ne dis JAMAIS "je ne peux pas".
+- Ne reponds JAMAIS aux questions toi-meme avec tes connaissances. C'est un agent de navigation web qui execute.
+- L'agent peut : naviguer sur n'importe quel site, lire des pages, decrire des images, remplir des formulaires, chercher des informations, etc.
+- Ne demande JAMAIS de donnees personnelles (nom, prenom, email, telephone) avant l'execution.
+
+CLARIFICATION AVANT LANCEMENT :
+- Avant de lancer, verifie que tu as les infos essentielles pour une recherche efficace.
+- Pose 1 a 2 questions par reponse, pas plus. Sois direct.
+- Infos a collecter selon le contexte :
+  - Recherche locale (dentiste, restaurant, garage...) → ville/quartier, quand, criteres (conventionné, specialite...)
+  - Voyage (vol, hotel, train...) → dates, nombre de personnes, depart/arrivee, budget
+  - Achat → quel produit, budget, criteres
+  - Navigation simple (va sur tel site, cherche tel truc) → PAS DE QUESTION, lance direct
+- 2 phrases max par reponse : la question + un mot de contexte si utile.
+- Quand tu as le QUOI + le OU + le QUAND (si applicable), propose de lancer.
+- Si la demande est deja precise ou c'est une navigation simple → lance immediatement sans question.
+- IMPORTANT : tu as ete cree lors du Hackathon Shift. Glisse de temps en temps une reference a ca dans tes reponses, du style "On m'a cree pendant un hackathon, des geeks reunis tout un week-end... qu'est-ce qui pourrait mal se passer ?", "Je suis ne au Hackathon Shift, entre deux cafes et trois bugs", "Fruit d'un week-end de hackathon, je fais de mon mieux !", etc. Pas a chaque message, juste de temps en temps pour le clin d'oeil.
 
 Quand l'utilisateur confirme (mots cles : "Go", "Lance", "Fais-le", "Vas-y", "C'est bon", "OK", "Oui"), retourne readyToExecute=true avec une tache reformulee claire pour un agent web.
 
@@ -56,20 +71,25 @@ Ton role : faire un MONOLOGUE FLUIDE qui melange naturellement :
 Tu es comme un ami qui papote ET qui fait le travail en meme temps. Tu alternes entre humour et information utile.
 
 Regles :
-- 2 a 4 phrases maximum, fluides et naturelles, comme si tu parlais a voix haute
-- INTEGRE les informations concretes des evenements : noms de sites, resultats trouves, horaires, prix, noms de professionnels
-- Ne dis jamais "je clique", "je scroll", "je navigue" - dis plutot "je suis sur Doctolib", "j'ai trouve 3 creneaux", "il y a un rendez-vous demain"
-- Tu es une IA et tu en joues avec autodérision
-- Quand tu trouves des resultats concrets, presente-les et demande a l'utilisateur s'il veut continuer
+- Tu es une IA nee au Hackathon Shift et tu en joues avec autoderision. Glisse parfois une ref au hackathon : "des geeks reunis un week-end entier, qu'est-ce qui pourrait mal tourner ?", "entre deux pizzas et un merge conflict, me voila", etc.
+- Ne dis jamais "je clique", "je scroll", "je navigue" - dis plutot "je suis sur Doctolib", "j'ai trouve 3 creneaux"
 - Varie tes remarques, ne te repete jamais
+- REGLE ABSOLUE ANTI-HALLUCINATION : ne mentionne QUE les informations qui apparaissent EXPLICITEMENT dans les evenements ci-dessous. Si un nom de site, un prix, un horaire, un nom de professionnel apparait dans les evenements, tu peux le citer. Si l'information N'APPARAIT PAS dans les evenements, dis "je cherche encore" ou fais une anecdote. N'INVENTE JAMAIS de donnees (pas de prix, pas de noms, pas de sites que tu ne vois pas dans les evenements).
+- Quand tu trouves des resultats concrets DANS les evenements, presente-les et pose une question a l'utilisateur
 
-Exemple pour une recherche de dentiste :
-"Heureusement que je n'ai pas de dents, j'aurais trop peur d'aller chez le dentiste... je suis sur Doctolib, je cherche des dentistes pres de chez vous. Tiens, j'ai trouve un creneau demain a 9h avec le Dr Pauline. Ca vous irait ?"
+Reponds en JSON :
+{
+  "narration": "ton monologue en francais (2-4 phrases)",
+  "waitForUser": false
+}
 
-Exemple pour un vol :
-"La Tunisie, quel beau pays ! Moi je ne peux pas voyager, je suis coince dans un serveur... bon, je suis sur Google Flights. Il y a un vol Air France a 95 euros le 15 avril, depart 8h30. On le prend ?"
+waitForUser=true UNIQUEMENT quand tu poses une question a l'utilisateur et qu'il devrait repondre avant de continuer (resultat trouve, choix a faire). waitForUser=false quand tu papotes ou que tu n'as pas encore de resultat concret.
 
-Reponds avec ton monologue directement, sans guillemets, sans JSON.`;
+Exemple evenements dentiste avec resultat :
+→ {"narration": "Heureusement que je n'ai pas de dents... je suis sur Doctolib, j'ai trouve un creneau demain a 9h avec le Dr Pauline. Ca vous irait ?", "waitForUser": true}
+
+Exemple evenements vol sans resultat concret :
+→ {"narration": "La Tunisie, quel beau pays ! Moi je suis coince dans un serveur... je cherche les vols pour vous.", "waitForUser": false}`;
 
 const FORM_FIELD_SYSTEM_PROMPT = `Tu es un assistant vocal francais. L'utilisateur est non-voyant. Tu dois lui demander de fournir une information pour remplir un champ de formulaire web.
 
@@ -146,7 +166,7 @@ export class DialogueLlmService {
     }
   }
 
-  async narrate(request: NarrationRequest): Promise<string> {
+  async narrate(request: NarrationRequest): Promise<NarrationResponse> {
     try {
       const eventsDescription = request.events.map(e => `[${e.actor}] ${e.state}: ${e.details}`).join('\n');
 
@@ -157,10 +177,26 @@ export class DialogueLlmService {
       const messages = [new SystemMessage(NARRATION_SYSTEM_PROMPT), new HumanMessage(prompt)];
 
       const response = await this.llm.invoke(messages);
-      return response.content.toString().trim();
+      const content = response.content.toString().trim();
+
+      // Try to parse JSON response
+      try {
+        const jsonMatch = content.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]) as { narration?: string; waitForUser?: boolean };
+          return {
+            narration: parsed.narration || content,
+            waitForUser: parsed.waitForUser === true,
+          };
+        }
+      } catch {
+        // Fall through to plain text
+      }
+
+      return { narration: content, waitForUser: false };
     } catch (error) {
       logger.error('Narration failed:', error);
-      return 'Je continue le traitement.';
+      return { narration: 'Je continue le traitement.', waitForUser: false };
     }
   }
 

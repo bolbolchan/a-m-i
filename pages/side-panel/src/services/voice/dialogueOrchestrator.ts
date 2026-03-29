@@ -33,7 +33,7 @@ interface DialogueChatResult {
 }
 
 export interface DialogueOrchestratorDeps {
-  port: chrome.runtime.Port;
+  getPort: () => chrome.runtime.Port | null;
   tts: TextToSpeechService;
   onStateChange: (state: DialogueState) => void;
   onDialogueMessage: (message: DialogueMessage) => void;
@@ -58,6 +58,7 @@ export class DialogueOrchestrator {
   private completeIdleTimerId: number | null = null;
   private requestTimeoutId: number | null = null;
   private currentFormFieldContext: { fieldLabel: string; fieldType: string } | null = null;
+  private pendingCompletionNarration = false;
 
   constructor(deps: DialogueOrchestratorDeps) {
     this.deps = deps;
@@ -78,7 +79,6 @@ export class DialogueOrchestrator {
 
     try {
       await this.continuousListening.start(event => this.handleListeningEvent(event));
-      // Start the first recording
       this.continuousListening.startNextRecording();
     } catch (error) {
       console.error('[DialogueOrchestrator] Failed to start continuous listening:', error);
@@ -91,11 +91,13 @@ export class DialogueOrchestrator {
     this.audioFeedback.play(AudioCue.MicDeactivate);
     this.audioFeedback.stopHeartbeat();
     this.continuousListening.stop();
+    this.deps.tts.stop();
     this.clearTimers();
     this.narrationService.reset();
     this.conversationHistory = [];
     this.currentTaskDescription = '';
     this.pendingDialogueChat = false;
+    this.pendingCompletionNarration = false;
     this.currentFormFieldContext = null;
     this.transition(DialogueState.IDLE);
   }
@@ -114,7 +116,6 @@ export class DialogueOrchestrator {
 
   handleSttResult(text: string): void {
     if (!text || text.trim().length < 2) {
-      // Ignore very short/empty transcriptions (noise) - restart recording
       if (this.state === DialogueState.PROCESSING_STT || this.state === DialogueState.LISTENING) {
         this.transition(DialogueState.LISTENING);
         this.continuousListening.startNextRecording();
@@ -123,8 +124,6 @@ export class DialogueOrchestrator {
     }
 
     const trimmed = text.trim();
-
-    // Check for voice commands first
     const route = routeVoiceCommand(trimmed);
 
     if (route.type === 'action') {
@@ -133,8 +132,6 @@ export class DialogueOrchestrator {
           this.handleExecuteTrigger();
           return;
         case 'stop':
-          this.handleStopCommand();
-          return;
         case 'annule':
           this.handleStopCommand();
           return;
@@ -155,17 +152,14 @@ export class DialogueOrchestrator {
       }
     }
 
-    // Not a command - process as dialogue input
     this.deps.onDialogueMessage({ role: 'user', content: trimmed });
     this.conversationHistory.push({ role: 'user', content: trimmed });
 
     if (this.state === DialogueState.FORM_FILLING) {
-      // User is responding to a form field question
       this.handleFormFieldInput(trimmed);
       return;
     }
 
-    // Send to dialogue LLM
     this.transition(DialogueState.DIALOGUE);
     this.sendDialogueChat();
   }
@@ -183,7 +177,6 @@ export class DialogueOrchestrator {
 
     if (this.state !== DialogueState.DIALOGUE && this.state !== DialogueState.INTERRUPTED) return;
 
-    // Store assistant reply in conversation
     this.conversationHistory.push({ role: 'assistant', content: result.reply });
     this.deps.onDialogueMessage({ role: 'assistant', content: result.reply });
 
@@ -202,40 +195,64 @@ export class DialogueOrchestrator {
     this.speakAndListen('Desole, un probleme est survenu. Veuillez reessayer.');
   }
 
-  handleDialogueNarrateResult(narration: string): void {
+  handleDialogueNarrateResult(narration: string, waitForUser = false): void {
     this.clearRequestTimeout();
+
+    if (this.pendingCompletionNarration) {
+      this.pendingCompletionNarration = false;
+      const completionText = narration + ' Voulez-vous autre chose ?';
+      this.speakCompletionAndListen(completionText);
+      return;
+    }
+
     if (this.state !== DialogueState.EXECUTING && this.state !== DialogueState.NARRATING) return;
 
     this.narrationService.setLastNarrationText(narration);
     this.transition(DialogueState.NARRATING);
 
     this.continuousListening.mute();
-    this.deps.tts.speakAndWait({ text: narration, interrupt: false }).then(() => {
-      this.continuousListening.unmute();
-      if (this.state === DialogueState.NARRATING) {
-        this.transition(DialogueState.EXECUTING);
-        // Resume listening for "stop" commands during execution
-        this.continuousListening.startNextRecording();
-      }
-    });
+    this.deps.tts
+      .speakAndWait({ text: narration, interrupt: false })
+      .then(() => {
+        this.continuousListening.unmute();
+        if (this.state === DialogueState.NARRATING) {
+          this.transition(DialogueState.EXECUTING);
+          // No recording during execution — mic stays off, Navigator works undisturbed
+        }
+      })
+      .catch(() => {
+        this.continuousListening.unmute();
+        if (this.state === DialogueState.NARRATING) {
+          this.transition(DialogueState.EXECUTING);
+        }
+      });
   }
 
   handleDialogueNarrateError(): void {
     this.clearRequestTimeout();
-    // Silently ignore narration errors, don't interrupt the user
+    this.continuousListening.unmute();
+    if (this.state === DialogueState.NARRATING) {
+      this.transition(DialogueState.EXECUTING);
+    }
   }
 
   handleDialogueFormFieldResult(result: DialogueChatResult): void {
     this.clearRequestTimeout();
     if (this.state !== DialogueState.FORM_FILLING) return;
-
     this.speakAndListen(result.reply);
+  }
+
+  handleDialogueFormFieldError(): void {
+    this.clearRequestTimeout();
+    if (this.state === DialogueState.FORM_FILLING) {
+      this.currentFormFieldContext = null;
+      this.speakAndListen("Desole, je n'ai pas pu traiter cette demande. Que souhaitez-vous faire ?");
+    }
   }
 
   handleAgentEvent(event: { state: string; details: string; actor: string; step: number; taskId?: string }): void {
     if (this.state !== DialogueState.EXECUTING && this.state !== DialogueState.NARRATING) return;
 
-    // Check for form field needed
     if (event.state === 'ACT_FORM_FIELD_NEEDED') {
       this.handleFormFieldNeeded(event.details);
       return;
@@ -261,31 +278,22 @@ export class DialogueOrchestrator {
   handleTaskCompleted(finalContent?: string): void {
     this.audioFeedback.stopHeartbeat();
     this.audioFeedback.play(AudioCue.TaskComplete);
-
-    const summary = finalContent ? `C'est termine. ${finalContent.substring(0, 200)}` : "C'est termine.";
-
     this.transition(DialogueState.COMPLETE);
-
     this.continuousListening.mute();
-    this.deps.tts
-      .speakAndWait({ text: summary, interrupt: true })
-      .then(() => {
-        return this.deps.tts.speakAndWait({ text: 'Voulez-vous autre chose ?' });
-      })
-      .then(() => {
-        this.continuousListening.unmute();
-        this.audioFeedback.play(AudioCue.UserTurnStart);
-        this.transition(DialogueState.LISTENING);
-        this.conversationHistory = [];
-        this.continuousListening.startNextRecording();
+    this.deps.tts.stop();
 
-        // Start idle timer - deactivate after long silence in complete state
-        this.completeIdleTimerId = window.setTimeout(() => {
-          if (this.state === DialogueState.LISTENING && this.conversationHistory.length === 0) {
-            this.deactivate();
-          }
-        }, COMPLETE_IDLE_TIMEOUT_MS);
+    if (finalContent) {
+      this.postMessage({
+        type: 'dialogue_narrate',
+        events: [{ state: 'task.ok', details: finalContent, actor: 'system', step: 0 }],
+        taskDescription: this.currentTaskDescription,
+        previousNarration: '',
       });
+      this.pendingCompletionNarration = true;
+      this.setRequestTimeout();
+    } else {
+      this.speakCompletionAndListen("C'est termine. Voulez-vous autre chose ?");
+    }
   }
 
   handleTaskFailed(error?: string): void {
@@ -312,30 +320,65 @@ export class DialogueOrchestrator {
     this.deps.onStateChange(newState);
   }
 
+  private speakCompletionAndListen(text: string): void {
+    this.continuousListening.mute();
+    this.deps.tts
+      .speakAndWait({ text, interrupt: true })
+      .then(() => this.resumeListeningAfterTts())
+      .catch(() => this.resumeListeningAfterTts());
+  }
+
   private speakAndListen(text: string): void {
     this.transition(DialogueState.SPEAKING);
     this.continuousListening.mute();
 
-    this.deps.tts.speakAndWait({ text, interrupt: false }).then(() => {
-      this.continuousListening.unmute();
-      this.audioFeedback.play(AudioCue.UserTurnStart);
-      this.transition(DialogueState.LISTENING);
-      // Start recording for user's next turn
-      this.continuousListening.startNextRecording();
-    });
+    this.deps.tts
+      .speakAndWait({ text, interrupt: false })
+      .then(() => this.resumeListeningAfterTts())
+      .catch(() => this.resumeListeningAfterTts());
   }
 
   private speakThenExecute(confirmationText: string, refinedTask: string, userFormData?: Record<string, string>): void {
     this.continuousListening.mute();
-    this.deps.tts.speakAndWait({ text: confirmationText, interrupt: true }).then(() => {
-      this.continuousListening.unmute();
-      this.deps.onTaskReady(refinedTask, userFormData);
-    });
+    this.deps.tts
+      .speakAndWait({ text: confirmationText, interrupt: true })
+      .then(() => {
+        this.continuousListening.unmute();
+        this.deps.onTaskReady(refinedTask, userFormData);
+      })
+      .catch(() => {
+        this.continuousListening.unmute();
+        this.deps.onTaskReady(refinedTask, userFormData);
+      });
+  }
+
+  /** Safe port access - returns null if disconnected. */
+  private getPort(): chrome.runtime.Port | null {
+    return this.deps.getPort();
+  }
+
+  /** Send a message to background, silently ignoring if port is dead. */
+  private postMessage(message: Record<string, unknown>): void {
+    try {
+      const port = this.getPort();
+      if (port) {
+        port.postMessage(message);
+      }
+    } catch {
+      // Port disconnected - ignore
+    }
+  }
+
+  /** Common recovery after TTS finishes or fails: unmute, beep, listen, record. */
+  private resumeListeningAfterTts(): void {
+    this.continuousListening.unmute();
+    this.audioFeedback.play(AudioCue.UserTurnStart);
+    this.transition(DialogueState.LISTENING);
+    this.continuousListening.startNextRecording();
   }
 
   private handleExecuteTrigger(): void {
     if (this.state === DialogueState.INTERRUPTED) {
-      // Resume execution
       this.deps.onResume();
       this.transition(DialogueState.EXECUTING);
       this.audioFeedback.startHeartbeat();
@@ -347,7 +390,6 @@ export class DialogueOrchestrator {
       return;
     }
 
-    // Force readyToExecute by telling the LLM
     this.conversationHistory.push({ role: 'user', content: 'Go, lance la tache.' });
     this.transition(DialogueState.DIALOGUE);
     this.sendDialogueChat();
@@ -368,17 +410,11 @@ export class DialogueOrchestrator {
   private handleListeningEvent(event: ContinuousListeningEvent): void {
     switch (event.type) {
       case 'utterance_end':
-        if (this.state === DialogueState.LISTENING || this.state === DialogueState.EXECUTING) {
-          if (this.state === DialogueState.EXECUTING) {
-            // User is interrupting execution
-            this.deps.onInterrupt();
-            this.audioFeedback.stopHeartbeat();
-            this.transition(DialogueState.INTERRUPTED);
-          } else {
-            this.transition(DialogueState.PROCESSING_STT);
-          }
-          // Send audio to STT
-          this.deps.port.postMessage({
+        // Only process audio in LISTENING state (dialogue phase, form filling, completion)
+        // During EXECUTING, mic is off — user uses F2 to interrupt
+        if (this.state === DialogueState.LISTENING) {
+          this.transition(DialogueState.PROCESSING_STT);
+          this.postMessage({
             type: 'speech_to_text',
             audio: event.audioDataUrl,
           });
@@ -387,13 +423,11 @@ export class DialogueOrchestrator {
 
       case 'silence_timeout':
         if (this.state === DialogueState.LISTENING && this.conversationHistory.length > 0) {
-          // Ask the dialogue LLM for a contextual silence prompt
           this.sendSilencePrompt();
         }
         break;
 
       case 'voice_start':
-        // Cancel any pending silence timeout prompt
         if (this.completeIdleTimerId !== null) {
           clearTimeout(this.completeIdleTimerId);
           this.completeIdleTimerId = null;
@@ -402,7 +436,11 @@ export class DialogueOrchestrator {
 
       case 'error':
         console.error('Continuous listening error:', event.error);
-        this.deactivate();
+        // Only deactivate on mic permission errors, not port/network errors
+        if (event.error?.message?.includes('permission') || event.error?.message?.includes('NotAllowed')) {
+          this.deactivate();
+        }
+        // Other errors (disconnected port, etc.) - just try to keep going
         break;
     }
   }
@@ -423,23 +461,20 @@ export class DialogueOrchestrator {
       this.audioFeedback.stopHeartbeat();
       this.transition(DialogueState.FORM_FILLING);
 
-      // Ask the dialogue LLM to generate a question for this field
       this.setRequestTimeout();
-      this.deps.port.postMessage({
+      this.postMessage({
         type: 'dialogue_form_field',
         fieldLabel: details.fieldLabel,
         fieldType: details.fieldType,
         options: details.options,
       });
     } catch {
-      // If we can't parse, ask generically
       this.transition(DialogueState.FORM_FILLING);
       this.speakAndListen("J'ai besoin d'une information supplementaire. Pouvez-vous me la donner ?");
     }
   }
 
   private handleFormFieldInput(text: string): void {
-    // Check for confirmation responses
     const normalized = text.toLowerCase().trim();
     const isConfirm = ['oui', 'ok', 'correct', 'exactement', "c'est ca", 'cest ca', 'parfait'].some(w =>
       normalized.includes(w),
@@ -447,24 +482,19 @@ export class DialogueOrchestrator {
     const isDeny = ['non', 'pas correct', 'faux', 'erreur', 'incorrect'].some(w => normalized.includes(w));
 
     if (isDeny) {
-      // Re-ask the field
       const fieldLabel = this.currentFormFieldContext?.fieldLabel || 'information';
       this.speakAndListen(`D'accord, pouvez-vous me redonner votre ${fieldLabel} ?`);
       return;
     }
 
     if (isConfirm && this.currentFormFieldContext) {
-      // The previous assistant message should contain the parsed value
-      // Send the confirmed value back to the Navigator
       const lastAssistantMsg = [...this.conversationHistory].reverse().find(m => m.role === 'assistant');
 
       if (lastAssistantMsg) {
-        // Extract the confirmed value from the assistant's confirmation message
-        // The value is whatever was between "J'ai compris" and ", c'est correct"
         const match = lastAssistantMsg.content.match(/compris\s*:?\s*(.+?)[.,!?]?\s*(?:c'est|C'est)/);
         const value = match?.[1]?.trim() || text;
 
-        this.deps.port.postMessage({
+        this.postMessage({
           type: 'form_field_response',
           value,
         });
@@ -477,7 +507,6 @@ export class DialogueOrchestrator {
       }
     }
 
-    // User provided a value (dictated or spelled) - send to dialogue LLM for parsing/confirmation
     this.transition(DialogueState.DIALOGUE);
     this.sendDialogueChat();
   }
@@ -488,7 +517,7 @@ export class DialogueOrchestrator {
     this.pendingDialogueChat = true;
     this.setRequestTimeout();
 
-    this.deps.port.postMessage({
+    this.postMessage({
       type: 'dialogue_chat',
       messages: this.conversationHistory,
     });
@@ -496,7 +525,7 @@ export class DialogueOrchestrator {
 
   private sendNarration(payload: NarrationPayload): void {
     this.setRequestTimeout();
-    this.deps.port.postMessage({
+    this.postMessage({
       type: 'dialogue_narrate',
       events: payload.events,
       taskDescription: payload.taskDescription,
@@ -505,7 +534,7 @@ export class DialogueOrchestrator {
   }
 
   private sendSilencePrompt(): void {
-    this.deps.port.postMessage({
+    this.postMessage({
       type: 'dialogue_chat',
       messages: [
         ...this.conversationHistory,
@@ -524,8 +553,20 @@ export class DialogueOrchestrator {
     this.clearRequestTimeout();
     this.requestTimeoutId = window.setTimeout(() => {
       this.pendingDialogueChat = false;
-      if (this.state === DialogueState.DIALOGUE || this.state === DialogueState.PROCESSING_STT) {
-        this.speakAndListen('Desole, la reponse a pris trop de temps. Veuillez reessayer.');
+      if (
+        this.state === DialogueState.DIALOGUE ||
+        this.state === DialogueState.PROCESSING_STT ||
+        this.state === DialogueState.FORM_FILLING ||
+        this.state === DialogueState.COMPLETE
+      ) {
+        if (this.state === DialogueState.FORM_FILLING) {
+          this.currentFormFieldContext = null;
+        }
+        this.speakAndListen('La requete a expire. Que souhaitez-vous faire ?');
+      } else if (this.state === DialogueState.NARRATING) {
+        // Narration timed out - recover
+        this.continuousListening.unmute();
+        this.transition(DialogueState.EXECUTING);
       }
     }, REQUEST_TIMEOUT_MS);
   }

@@ -134,6 +134,7 @@ export class SpeechToTextService {
       const formData = new FormData();
       formData.append('file', audioBlob, 'recording.webm');
       formData.append('model', openAIClient.modelName);
+      formData.append('language', 'fr');
 
       const response = await fetch(`${openAIClient.baseUrl.replace(/\/$/, '')}/audio/transcriptions`, {
         method: 'POST',
